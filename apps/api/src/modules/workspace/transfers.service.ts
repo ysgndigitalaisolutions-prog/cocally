@@ -44,6 +44,8 @@ export class TransfersService {
     callId: string;
     whisperEnabled: boolean;
     acceptWindowSeconds: number;
+    /** The whole wait across all agents; none = only the per-agent window bounds it. */
+    maxWaitSeconds?: number;
     /** Facts captured so far in this conversation (not yet persisted on the lead in simulation). */
     facts?: Record<string, unknown>;
   }): Promise<'BRIDGED' | 'NO_AGENT' | 'FAILED'> {
@@ -68,7 +70,10 @@ export class TransfersService {
     const handoffStarted = Date.now();
 
     // Cascade per XFER-04: bounded by pool size.
+    const deadline = input.maxWaitSeconds ? handoffStarted + input.maxWaitSeconds * 1000 : Infinity;
     for (let hop = 0; hop < 10; hop += 1) {
+      // 23 Nov: no more than the campaign's wait in total, then a callback.
+      if (Date.now() >= deadline - 1000) break;
       const agent = await this.presence.selectAgent({
         tenantId: call.tenantId.toString(),
         campaignId: call.campaignId.toString(),
@@ -92,7 +97,8 @@ export class TransfersService {
 
       this.gateway.offerTransfer(agent._id.toString(), card);
 
-      const accepted = await this.waitForAccept(transfer._id.toString(), agent._id.toString(), input.acceptWindowSeconds * 1000);
+      const windowMs = Math.max(1000, Math.min(input.acceptWindowSeconds * 1000, deadline - Date.now()));
+      const accepted = await this.waitForAccept(transfer._id.toString(), agent._id.toString(), windowMs);
 
       const attempt = transfer.attempts[transfer.attempts.length - 1];
       if (attempt) {

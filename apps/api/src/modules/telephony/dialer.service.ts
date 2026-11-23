@@ -130,6 +130,8 @@ export class DialerService {
       // A lead a human has claimed for manual dialing is off-limits to the AI
       // dialer — this is what stops manual and auto from double-dialing a lead.
       manualClaimedBy: null,
+      // A person owes this lead a callback (a transfer nobody took): not the AI.
+      humanCallbackAt: null,
     };
   }
 

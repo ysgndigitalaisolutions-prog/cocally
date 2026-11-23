@@ -42,6 +42,7 @@ interface Campaign {
   whisperEnabled: boolean;
   routingStrategy: string;
   transferAcceptWindowSeconds: number;
+  transferMaxWaitSeconds?: number;
   frequencyCapDays: number;
   aiSelfIdentification: boolean;
   activeFlowVersionId?: string;
@@ -307,6 +308,11 @@ export default function CampaignDetailPage() {
             label="Dials per available agent"
             value={campaign.dialsPerAvailableAgent}
             onSave={(v) => save({ dialsPerAvailableAgent: Number(v) })}
+          />
+          <Field
+            label="Seconds a transfer may wait before booking a callback"
+            value={campaign.transferMaxWaitSeconds ?? 40}
+            onSave={(v) => save({ transferMaxWaitSeconds: Number(v) })}
           />
           <Field
             label="Frequency cap (days)"

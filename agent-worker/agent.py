@@ -324,6 +324,16 @@ INTERRUPTION = {
 }
 # Approved line when a transfer finds nobody. Spoken by the worker, not the
 # model, so the model cannot carry on the script after a failed hand-off.
+# 23 Nov: a transfer nobody picks up within the campaign's wait (40 s) asks
+# when the specialist should call back, instead of hanging up. The server has
+# already booked a person's callback "as soon as possible"; a time the customer
+# gives replaces it. No time -> the goodbye below, and the booking stands.
+CALLBACK_AFTER_TRANSFER_LINE = (
+    "Sorry, our specialist is still with another customer. "
+    "When would be a good time for them to call you back?"
+)
+CALLBACK_AFTER_TRANSFER_PROBE = "good time for them to call you back"
+CALLBACK_SOON_LINE = "No worries, our specialist will call you back shortly. Thanks for your time!"
 NO_AGENT_LINE = (
     "I'm sorry, everyone's a little busy right now. "
     "I'll have someone call you back shortly. Thanks for your time today."
@@ -683,6 +693,8 @@ def _fixed_constants() -> tuple[str, ...]:
         DEAD_AIR_REPROMPT_LINE,
         DEAD_AIR_GOODBYE_LINE,
         STALL_LINE,
+        CALLBACK_AFTER_TRANSFER_LINE,
+        CALLBACK_SOON_LINE,
         "No worries. Is he around for a quick chat, or is there a better time to call him?",
         "No worries. Is she around for a quick chat, or is there a better time to call her?",
         "No worries. Are they around for a quick chat, or is there a better time to call them?",
@@ -1427,6 +1439,8 @@ class Qualifier(Agent):
         self._screening_said = 0
         self._out_of_area_asked = False
         self._screener_handed_over = False
+        # The transfer was not picked up: asking when to call back (no second transfer).
+        self._callback_after_transfer = False
         # Called when a reply's first audio comes from a saved line (no TTS metrics then).
         self.on_cached_audio = None
         # The "is he around?" question was asked; a new person may come to the phone.
@@ -2240,7 +2254,7 @@ class Qualifier(Agent):
         # The customer asks for a person: hand over now, mid-script if need
         # be. 2 Nov eval: the model said nothing, or the catch-all line and
         # step 4, and the last-step transfer guard would refuse it anyway.
-        if not self._closing and not self._transfer_triggered and (_HUMAN_REQUEST.search(self.last_user_text) or _NOT_AN_AI.search(self.last_user_text)):
+        if not self._closing and not self._transfer_triggered and not self._callback_after_transfer and (_HUMAN_REQUEST.search(self.last_user_text) or _NOT_AN_AI.search(self.last_user_text)):
             said = self.last_user_text
             logger.info("customer asked for a person (call=%s): %r", self._call_id, said[:80])
             if self._call_id:
@@ -2263,6 +2277,20 @@ class Qualifier(Agent):
             raise StopResponse()
         if not self._closing and not self._transfer_triggered and self.script_lines.get("E1") and _CUSTOMER_GOODBYE.match(self.last_user_text):
             self.spawn(self._say_objection_line("E1", self.last_user_text))
+            raise StopResponse()
+        if (
+            self._callback_after_transfer
+            and not self._closing
+            and self.session_ref is not None
+            and CALLBACK_AFTER_TRANSFER_PROBE in self._last_ai_text().lower()
+            and not _TIME_WORDS.search(self.last_user_text)
+        ):
+            # No day or time in it ("whenever", "no"): the booked callback stands.
+            logger.info("no callback time given (call=%s): %r", self._call_id, self.last_user_text[:80])
+            if self._call_id:
+                self.spawn(_post_transcript(self._call_id, "customer", self.last_user_text))
+            self._closing = True
+            self.spawn(_no_agent_close(self._ctx, self._call_id, self.session_ref, CALLBACK_SOON_LINE))
             raise StopResponse()
         objection_tag = self.next_objection_tag(self.last_user_text)
         if objection_tag:
@@ -2338,7 +2366,7 @@ class Qualifier(Agent):
         q6 = self.script_lines.get("Q6", "")
         if q6 and "Q6" not in self.blocked_tags and _TIME_WORDS.search(self.last_user_text):
             last_ai = next((getattr(i, "text_content", "") or "" for i in reversed(self.chat_ctx.items) if getattr(i, "role", None) == "assistant"), "")
-            if q6[-40:].lower() in last_ai.lower() or SOMEONE_ELSE_PROBE in last_ai.lower():
+            if q6[-40:].lower() in last_ai.lower() or SOMEONE_ELSE_PROBE in last_ai.lower() or CALLBACK_AFTER_TRANSFER_PROBE in last_ai.lower():
                 turn_ctx.add_message(
                     role="system",
                     content="The customer just gave their callback time. Call schedule_callback with it now, before saying anything; then confirm the time in words and say goodbye.",
@@ -2468,7 +2496,7 @@ class Qualifier(Agent):
         # already suppressed them by the time we get here.
         if self._closing:
             return None
-        if self._transfer_triggered:
+        if self._transfer_triggered or self._callback_after_transfer:
             return None
         self._transfer_triggered = True
         logger.info("request_transfer(call=%s): %s", self._call_id, reason)
@@ -2519,6 +2547,17 @@ class Qualifier(Agent):
         # by the worker, wait for it to finish, then hang up — never let the
         # model continue the script (28 Sep 19:10 bug).
         stop.set()
+        if result == "NO_AGENT" and self.session_ref is not None:
+            # Nobody picked up in time: ask when to call back, and keep listening.
+            self._callback_after_transfer = True
+            self._transfer_triggered = False
+            try:
+                self.session_ref.interrupt(force=True)  # the hold music
+            except Exception as e:  # noqa: BLE001
+                logger.debug("interrupt before the callback question failed: %s", e)
+            logger.info("transfer not picked up: asking for a callback time (call=%s)", self._call_id)
+            self.session_ref.say(CALLBACK_AFTER_TRANSFER_LINE, add_to_chat_ctx=True)
+            return None
         self._closing = True
         self.spawn(_no_agent_close(self._ctx, self._call_id, self.session_ref, NO_AGENT_LINE))
         return None

@@ -131,6 +131,15 @@ class AmdReportDto {
   latencyMs?: number;
 }
 
+/** Words for the handoff answers in a callback's notes. */
+const ANSWER_LABEL: Record<string, string> = {
+  accountHolder: 'Looks after the bill',
+  fuel: 'Fuel',
+  bill: 'Bill',
+  retailer: 'Retailer',
+};
+
+
 /**
  * Internal engine API for the LiveKit Agents worker (service-token auth, not a
  * user JWT). The worker fetches an authoritative "brief" per call so the
@@ -847,13 +856,20 @@ export class EngineController {
     if (!Types.ObjectId.isValid(id)) throw new NotFoundException('Call not found');
     const call = await this.callModel.findById(new Types.ObjectId(id)).lean().exec();
     if (!call) throw new NotFoundException('Call not found');
+    // After a transfer nobody took, the time the customer gives is for a
+    // person's call (23 Nov), so it stays a person's callback, with its notes.
+    const lead = await this.leadModel.findById(call.leadId).select('humanCallbackAt').lean().exec();
+    const pendingHuman = lead?.humanCallbackAt
+      ? await this.scheduling.pendingHumanNote(call.tenantId.toString(), call.leadId.toString())
+      : null;
+    const asked = dto.note ? `Customer asked for a callback: ${dto.note}` : 'Customer asked for a callback.';
     const cb = await this.scheduling.scheduleCallback({
       tenantId: call.tenantId.toString(),
       leadId: call.leadId.toString(),
       campaignId: call.campaignId.toString(),
       dueAt: new Date(dto.when),
-      handler: 'AI',
-      notes: dto.note ? `Customer asked for a callback: ${dto.note}` : 'Customer asked for a callback.',
+      handler: pendingHuman !== null ? 'HUMAN' : 'AI',
+      notes: pendingHuman ? `${pendingHuman} ${asked}` : asked,
     });
     return { ok: true, dueAt: cb.dueAt };
   }
@@ -891,6 +907,7 @@ export class EngineController {
       callId: id,
       whisperEnabled: campaign.whisperEnabled,
       acceptWindowSeconds: campaign.transferAcceptWindowSeconds,
+      maxWaitSeconds: campaign.transferMaxWaitSeconds ?? 40,
       ...(answers ? { facts: { answers } } : {}),
     });
     const tenantId = call.tenantId.toString();
@@ -909,7 +926,15 @@ export class EngineController {
           campaignId: call.campaignId.toString(),
           dueAt: new Date(Date.now() + 10 * 60_000),
           handler: 'HUMAN',
-          notes: `AI-qualified (score ${call.finalScore}); no closer free at transfer time.`,
+          notes: [
+            `Qualified by the AI (score ${call.finalScore}).`,
+            result === 'NO_AGENT'
+              ? `Transfer not picked up within ${campaign.transferMaxWaitSeconds ?? 40} s.`
+              : 'Transfer could not be connected.',
+            answers ? Object.entries(answers).map(([k, v]) => `${ANSWER_LABEL[k] ?? k}: ${v}`).join(' · ') : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
         })
         .catch((err: Error) => this.logger.warn(`could not schedule callback for call ${id}: ${err.message}`));
     }

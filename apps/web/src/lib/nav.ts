@@ -1,5 +1,6 @@
 import type { IconType } from 'react-icons';
 import {
+  LuCalendarClock,
   LuChartLine,
   LuEar,
   LuFileText,
@@ -61,6 +62,7 @@ export const NAV_SECTIONS: NavSection[] = [
       { href: '/campaigns', label: 'Campaigns', icon: LuMegaphone, roles: ['OWNER', 'ADMIN', 'SUPERVISOR', 'QA'] },
       { href: '/leads', label: 'Leads', icon: LuList, roles: ['OWNER', 'ADMIN', 'SUPERVISOR'] },
       { href: '/calls', label: 'Calls', icon: LuPhoneCall, roles: ['OWNER', 'ADMIN', 'SUPERVISOR', 'QA'] },
+      { href: '/callbacks', label: 'Callbacks', icon: LuCalendarClock, roles: ['OWNER', 'ADMIN', 'SUPERVISOR'] },
       { href: '/reports', label: 'Reports', icon: LuFileText, roles: ['OWNER', 'ADMIN', 'SUPERVISOR', 'QA'] },
       { href: '/billing', label: 'Billing', icon: LuReceipt, roles: ['OWNER', 'ADMIN'] },
     ],

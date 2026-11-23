@@ -149,6 +149,13 @@ export class Campaign {
   @Prop({ default: 13 })
   transferAcceptWindowSeconds: number;
 
+  /**
+   * The longest a customer waits for any agent, all offers together (23 Nov:
+   * 40 s). After it, a person-callback is booked instead of more holding.
+   */
+  @Prop({ default: 40 })
+  transferMaxWaitSeconds: number;
+
   /** Campaign-level calling schedule (intersected with pack legal windows). */
   @Prop({ type: [Object], default: [] })
   schedule: Array<{ weekday: number; start: string; end: string }>;

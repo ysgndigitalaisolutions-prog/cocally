@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import type { LeadState } from '@cocally/shared';
-import { IsArray, IsBoolean, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString } from 'class-validator';
 import { Types } from 'mongoose';
 import { CurrentUser } from '../../common/auth/current-user.decorator';
 import type { AuthenticatedUser } from '../../common/auth/jwt-auth.guard';
@@ -122,6 +122,12 @@ class ScheduleCallbackDto {
   @IsOptional() @IsString() notes?: string;
 }
 
+class UpdateCallbackDto {
+  @IsOptional() @IsString() dueAt?: string;
+  @IsOptional() @IsIn(['DONE', 'CANCELLED']) status?: 'DONE' | 'CANCELLED';
+  @IsOptional() @IsIn(['AI', 'HUMAN']) handler?: 'AI' | 'HUMAN';
+}
+
 class BookAppointmentDto {
   @IsString() @IsNotEmpty() clientId: string;
   @IsString() @IsNotEmpty() leadId: string;
@@ -216,6 +222,33 @@ export class LeadsController {
       withinHours: withinHours ? Number(withinHours) : undefined,
       includeUnassigned: includeUnassigned === 'true',
     });
+  }
+
+  /** The callback book (23 Nov): callbacks due in a date range, for the owner to dial. */
+  @Get('callbacks')
+  @Roles('ADMIN', 'SUPERVISOR')
+  listCallbacks(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('status') status?: string,
+    @Query('handler') handler?: string,
+    @Query('campaignId') campaignId?: string,
+  ) {
+    return this.scheduling.listCallbacks(user.tenantId, {
+      from: from ? new Date(from) : undefined,
+      to: to ? new Date(to) : undefined,
+      status: status ?? 'PENDING',
+      handler: handler ?? 'HUMAN',
+      campaignId,
+    });
+  }
+
+  /** Reschedule, mark done, cancel, or hand a callback back to the AI. */
+  @Patch('callbacks/:id')
+  @Roles('ADMIN', 'SUPERVISOR', 'AGENT')
+  updateCallback(@CurrentUser() user: AuthenticatedUser, @Param('id') id: string, @Body() dto: UpdateCallbackDto) {
+    return this.scheduling.updateCallback(user.tenantId, id, dto);
   }
 
   /** Floor-wide missed promises — a daily supervisor exception report. */

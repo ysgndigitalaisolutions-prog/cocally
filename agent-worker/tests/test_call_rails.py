@@ -729,3 +729,66 @@ def test_a_line_cut_off_is_not_saved():
             agent._PRERENDER_CACHE.clear()
 
     asyncio.run(go())
+
+
+# 23 Nov: a transfer nobody picks up asks for a callback time.
+
+def test_transfer_not_picked_up_asks_for_a_callback_time():
+    async def go():
+        q, _ = _make(S1_SAID)
+        q._call_id = "c1"
+        old_post, old_event = agent._post_transfer, agent._post_event
+
+        async def no_agent(call_id, reason):  # noqa: ANN001
+            return "NO_AGENT"
+
+        async def quiet(*a, **k):  # noqa: ANN002, ANN003
+            return None
+
+        agent._post_transfer, agent._post_event = no_agent, quiet
+        try:
+            await q._do_transfer("qualified")
+            assert q.session_ref.said[-1] == agent.CALLBACK_AFTER_TRANSFER_LINE
+            assert q._callback_after_transfer and not q._closing and not q._transfer_triggered
+            assert await q._do_transfer("again") is None  # never a second transfer
+            assert q.session_ref.said[-1] == agent.CALLBACK_AFTER_TRANSFER_LINE
+        finally:
+            agent._post_transfer, agent._post_event = old_post, old_event
+
+    asyncio.run(go())
+
+
+def _after_failed_transfer():
+    q, ctx = _make(S1_SAID + (agent.CALLBACK_AFTER_TRANSFER_LINE,))
+    q._callback_after_transfer = True
+    return q, ctx
+
+
+def test_a_time_after_the_callback_question_is_booked():
+    async def go():
+        q, _ = _after_failed_transfer()
+        q.script_lines["Q6"] = LINES["Q6"]
+        assert not await _turn(q, "Tomorrow after three.")
+        notes = [i.text_content for i in q._chat_ctx.items if getattr(i, "role", None) == "system"]
+        assert any("schedule_callback" in n for n in notes), notes
+
+    asyncio.run(go())
+
+
+def test_no_time_after_the_callback_question_closes_politely():
+    async def go():
+        for said in ["Whenever.", "No, it's fine."]:
+            q, ctx = _after_failed_transfer()
+            assert await _turn(q, said), said
+            await asyncio.sleep(0.05)
+            assert q.closing, said
+
+    asyncio.run(go())
+
+
+def test_asking_for_a_person_after_it_does_not_go_silent():
+    async def go():
+        q, _ = _after_failed_transfer()
+        assert await _turn(q, "Can I just talk to a real person?")
+        assert q.closing  # the callback-soon goodbye, not a second hold
+    asyncio.run(go())

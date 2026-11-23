@@ -93,6 +93,8 @@ export class SchedulingService {
 
     lead.state_ = 'CALLBACK';
     lead.nextAttemptAt = input.dueAt;
+    // A person's callback keeps the AI dialer away from the lead until it is resolved.
+    lead.humanCallbackAt = handler === 'HUMAN' ? input.dueAt : undefined;
     if (input.preferredAgentId) {
       const agent = new Types.ObjectId(input.preferredAgentId);
       lead.preferredAgentId = agent;
@@ -164,12 +166,132 @@ export class SchedulingService {
   }
 
   async completeCallback(tenantId: string, callbackId: string): Promise<void> {
-    await this.callbackModel
-      .updateOne(
+    const cb = await this.callbackModel
+      .findOneAndUpdate(
         { _id: new Types.ObjectId(callbackId), tenantId: new Types.ObjectId(tenantId), status: 'PENDING' },
         { status: 'DONE' },
       )
       .exec();
+    if (cb) await this.clearHumanCallback(cb.leadId, 'Callback done');
+  }
+
+  /** The notes of a person's callback still pending on this lead, or null when there is none. */
+  async pendingHumanNote(tenantId: string, leadId: string): Promise<string | null> {
+    const cb = await this.callbackModel
+      .findOne({ tenantId: new Types.ObjectId(tenantId), leadId: new Types.ObjectId(leadId), status: 'PENDING', handler: 'HUMAN' })
+      .sort({ createdAt: -1 })
+      .lean()
+      .exec();
+    return cb ? (cb.notes ?? '') : null;
+  }
+
+  /** The AI dialer may call this lead again (it skips leads a person owes a call). */
+  private async clearHumanCallback(leadId: Types.ObjectId, why: string): Promise<void> {
+    await this.leadModel
+      .updateOne(
+        { _id: leadId, humanCallbackAt: { $ne: null } },
+        { $unset: { humanCallbackAt: 1 }, $push: { timeline: { at: new Date(), kind: 'CALLBACK_SCHEDULED', detail: why } } },
+      )
+      .exec();
+  }
+
+  /**
+   * The owner's callback book (23 Nov): every callback in a date range, with
+   * who the customer is, why they are owed a call, and their last call.
+   */
+  async listCallbacks(
+    tenantId: string,
+    opts: { from?: Date; to?: Date; status?: string; handler?: string; campaignId?: string },
+  ) {
+    const filter: Record<string, unknown> = { tenantId: new Types.ObjectId(tenantId) };
+    if (opts.status && opts.status !== 'ALL') filter.status = opts.status;
+    if (opts.handler && opts.handler !== 'ALL') filter.handler = opts.handler;
+    if (opts.campaignId && Types.ObjectId.isValid(opts.campaignId)) filter.campaignId = new Types.ObjectId(opts.campaignId);
+    const due: Record<string, Date> = {};
+    if (opts.from && !Number.isNaN(opts.from.getTime())) due.$gte = opts.from;
+    if (opts.to && !Number.isNaN(opts.to.getTime())) due.$lt = opts.to;
+    if (Object.keys(due).length) filter.dueAt = due;
+
+    const rows = await this.callbackModel.find(filter).sort({ dueAt: 1 }).limit(500).lean().exec();
+    const leadIds = rows.map((r) => r.leadId);
+    const [leads, lastCalls] = await Promise.all([
+      this.leadModel
+        .find({ _id: { $in: leadIds } })
+        .select('firstName lastName phone suburb state timezone score facts')
+        .lean()
+        .exec(),
+      this.leadModel.db
+        .collection('calls')
+        .aggregate<{ _id: Types.ObjectId; callId: Types.ObjectId; at: Date; outcome?: string }>([
+          { $match: { leadId: { $in: leadIds } } },
+          { $sort: { startedAt: -1 } },
+          { $group: { _id: '$leadId', callId: { $first: '$_id' }, at: { $first: '$startedAt' }, outcome: { $first: '$outcome' } } },
+        ])
+        .toArray(),
+    ]);
+    const leadById = new Map(leads.map((l) => [l._id.toString(), l]));
+    const lastById = new Map(lastCalls.map((c) => [c._id.toString(), c]));
+    const now = Date.now();
+    return rows.map((c) => {
+      const lead = leadById.get(c.leadId.toString()) as
+        | (Record<string, unknown> & { firstName?: string; lastName?: string; phone?: string; suburb?: string; state?: string; timezone?: string; score?: number; facts?: { answers?: Record<string, string> } })
+        | undefined;
+      const last = lastById.get(c.leadId.toString());
+      return {
+        id: c._id.toString(),
+        leadId: c.leadId.toString(),
+        leadName: [lead?.firstName, lead?.lastName].filter(Boolean).join(' ') || lead?.phone || 'Unknown',
+        phone: lead?.phone ?? '',
+        suburb: lead?.suburb ?? null,
+        region: lead?.state ?? null,
+        timezone: lead?.timezone ?? null,
+        score: lead?.score ?? null,
+        answers: lead?.facts?.answers ?? null,
+        campaignId: c.campaignId.toString(),
+        dueAt: c.dueAt.toISOString(),
+        overdue: c.status === 'PENDING' && c.dueAt.getTime() < now,
+        status: c.status,
+        handler: c.handler,
+        notes: c.notes ?? null,
+        lastCall: last ? { id: last.callId.toString(), at: last.at.toISOString(), outcome: last.outcome ?? null } : null,
+      };
+    });
+  }
+
+  /** Reschedule, cancel, mark done, or hand back to the AI, from the callback book. */
+  async updateCallback(
+    tenantId: string,
+    callbackId: string,
+    change: { dueAt?: string; status?: 'DONE' | 'CANCELLED'; handler?: 'AI' | 'HUMAN' },
+  ) {
+    const cb = await this.callbackModel
+      .findOne({ _id: new Types.ObjectId(callbackId), tenantId: new Types.ObjectId(tenantId) })
+      .exec();
+    if (!cb) throw new NotFoundException('Callback not found');
+    if (cb.status !== 'PENDING') throw new BadRequestException('This callback is already closed');
+
+    if (change.status === 'DONE') {
+      await this.completeCallback(tenantId, callbackId);
+      return { ok: true };
+    }
+    if (change.status === 'CANCELLED') {
+      cb.status = 'CANCELLED';
+      await cb.save();
+      await this.clearHumanCallback(cb.leadId, 'Callback cancelled');
+      return { ok: true };
+    }
+    // A new time and/or a new handler is a fresh promise (the old one is superseded).
+    const dueAt = change.dueAt ? new Date(change.dueAt) : cb.dueAt.getTime() > Date.now() ? cb.dueAt : new Date(Date.now() + 5 * 60_000);
+    const next = await this.scheduleCallback({
+      tenantId,
+      leadId: cb.leadId.toString(),
+      campaignId: cb.campaignId.toString(),
+      dueAt,
+      handler: change.handler ?? cb.handler,
+      notes: cb.notes,
+      ...(cb.preferredAgentId ? { preferredAgentId: cb.preferredAgentId.toString() } : {}),
+    });
+    return { ok: true, id: next._id.toString(), dueAt: next.dueAt };
   }
 
   /** Close any outstanding promise on a lead — called when a call is dispositioned. */
@@ -180,6 +302,7 @@ export class SchedulingService {
         { status: 'DONE' },
       )
       .exec();
+    await this.clearHumanCallback(new Types.ObjectId(leadId), 'Callback done (call dispositioned)');
   }
 
   /** Supervisor view: every overdue promise on the floor. */

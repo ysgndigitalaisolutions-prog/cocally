@@ -127,6 +127,13 @@ export class Lead {
   @Prop({ index: true })
   nextAttemptAt?: Date;
 
+  /**
+   * Set while a callback by a person is pending (a transfer nobody took, 23 Nov).
+   * The AI dialer skips the lead until it is done, cancelled or handed back.
+   */
+  @Prop()
+  humanCallbackAt?: Date;
+
   /** Set while the dialer owns this lead, to prevent double-dialling. */
   @Prop()
   lockedAt?: Date;
