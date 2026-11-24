@@ -21,10 +21,11 @@ export interface DialStatus {
     dialsPerAvailableAgent: number;
     dialableLeads: number;
   };
+  whenNoAgent?: 'PAUSE' | 'CALL_AND_BOOK';
 }
 
 /** Reasons the operator fixes themselves vs. ones that clear on their own. */
-const NEEDS_ACTION = new Set(['CAMPAIGN_NOT_ACTIVE', 'TENANT_PAUSED', 'NO_FLOW_VERSION', 'NO_AGENTS_AVAILABLE']);
+const NEEDS_ACTION = new Set(['CAMPAIGN_NOT_ACTIVE', 'TENANT_PAUSED', 'NO_FLOW_VERSION', 'NO_AGENTS_AVAILABLE', 'CAMPAIGN_ENDED']);
 
 function countdown(target: string): string {
   const ms = new Date(target).getTime() - Date.now();
@@ -86,7 +87,15 @@ export function DialerStatusBody({ status, verbose = false }: { status: DialStat
 
   const needsAction = status.reason ? NEEDS_ACTION.has(status.reason) : false;
   const color = status.dialing ? 'var(--good)' : needsAction ? 'var(--text-dim)' : 'var(--accent)';
-  const label = status.dialing ? 'Dialing' : needsAction ? 'Idle' : 'Waiting';
+  const label = status.dialing
+    ? 'Dialing'
+    : status.reason === 'NOT_STARTED'
+      ? 'Scheduled'
+      : status.reason === 'CAMPAIGN_ENDED'
+        ? 'Ended'
+        : needsAction
+          ? 'Idle'
+          : 'Waiting';
 
   return (
     <div className="space-y-1">
@@ -126,6 +135,7 @@ export function DialerStatusBody({ status, verbose = false }: { status: DialStat
           {status.metrics.dialsToday}/{status.metrics.dailyDialBudget} dials today · {status.metrics.activeCalls}/
           {status.metrics.maxConcurrentCalls} live · {status.metrics.availableAgents} agent(s) available ·{' '}
           {status.metrics.dialableLeads} lead(s) ready
+          {status.whenNoAgent === 'CALL_AND_BOOK' ? ' · keeps calling with no agent (books callbacks)' : ''}
         </p>
       )}
     </div>

@@ -177,6 +177,17 @@ export class TransfersService {
     return 'NO_AGENT';
   }
 
+  /** How many agents the call's latest transfer was offered to (0 = nobody was free). */
+  async offersForLatestTransfer(callId: string): Promise<number> {
+    const t = await this.transferModel
+      .findOne({ callId: new Types.ObjectId(callId) })
+      .sort({ createdAt: -1 })
+      .select('attempts')
+      .lean()
+      .exec();
+    return t?.attempts?.length ?? 0;
+  }
+
   private waitForAccept(transferId: string, agentId: string, windowMs: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {

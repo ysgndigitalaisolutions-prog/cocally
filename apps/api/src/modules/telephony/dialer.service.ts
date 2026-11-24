@@ -16,6 +16,13 @@ import { PresenceService } from '../workspace/presence.service';
 import { CallOrchestratorService } from './call-orchestrator.service';
 import { CliService } from './cli.service';
 import { DialGap, gapOf } from './dial-gap';
+import { scheduleGate } from './campaign-schedule';
+
+/** "Mon 30 Nov, 6:00 am IST"-style label for a schedule time in its own zone. */
+function scheduleLabel(at: Date, timezone: string): string {
+  const t = DateTime.fromJSDate(at).setZone(timezone);
+  return `${t.toFormat('ccc d LLL, h:mm a')} ${timezone === 'Asia/Kolkata' ? 'IST' : t.toFormat('ZZZZ')}`;
+}
 
 /** Why a campaign that looks "on" is not placing calls right now. */
 export type DialBlockReason =
@@ -30,6 +37,9 @@ export type DialBlockReason =
   | 'AT_PACING_CAP'
   | 'NO_DIALABLE_LEADS'
   | 'OUTSIDE_CALLING_WINDOW'
+  | 'NOT_STARTED'
+  | 'CAMPAIGN_ENDED'
+  | 'OUTSIDE_SCHEDULE'
   | 'PREDICTIVE_MODE_ACTIVE';
 
 export interface DialStatus {
@@ -53,11 +63,13 @@ export interface DialStatus {
     dialsPerAvailableAgent: number;
     dialableLeads: number;
   };
+  /** What happens when no agent is free: hold dialing, or keep calling and book callbacks. */
+  whenNoAgent: 'PAUSE' | 'CALL_AND_BOOK';
 }
 
 /** Capacity verdict shared by the live tick and the read-only status view. */
 type CapacityVerdict =
-  | { blocked: DialBlockReason; detail: string; resumesAt: Date | null; capacity: 0 }
+  | { blocked: DialBlockReason; detail: string; resumesAt: Date | null; timezone?: string; capacity: 0 }
   | { blocked: null; detail: string; resumesAt: null; capacity: number };
 
 /** Start of the business day in the configured business timezone (not the server's). */
@@ -140,10 +152,16 @@ export class DialerService {
    * look at an individual lead. Used by both the tick and `describeStatus`.
    */
   private async assessCapacity(campaign: CampaignDocument): Promise<CapacityVerdict> {
-    const blocked = (blockedBy: DialBlockReason, detail: string, resumesAt: Date | null = null): CapacityVerdict => ({
+    const blocked = (
+      blockedBy: DialBlockReason,
+      detail: string,
+      resumesAt: Date | null = null,
+      timezone?: string,
+    ): CapacityVerdict => ({
       blocked: blockedBy,
       detail,
       resumesAt,
+      ...(timezone ? { timezone } : {}),
       capacity: 0,
     });
 
@@ -165,6 +183,29 @@ export class DialerService {
 
     if (!campaign.activeFlowVersionId && campaign.abSplits.length === 0) {
       return blocked('NO_FLOW_VERSION', 'No published flow version is assigned to this campaign.');
+    }
+
+    // The campaign's own start, end and weekly hours (24 Nov), inside the legal hours.
+    const sched = scheduleGate(campaign);
+    if (!sched.open) {
+      const when = sched.resumesAt ? scheduleLabel(sched.resumesAt, sched.timezone) : null;
+      if (sched.reason === 'CAMPAIGN_ENDED') {
+        return blocked('CAMPAIGN_ENDED', 'The campaign has reached its end date.');
+      }
+      if (sched.reason === 'NOT_STARTED') {
+        return blocked(
+          'NOT_STARTED',
+          when ? `Scheduled: starts ${when}.` : 'Scheduled to start later, but no calling hours fall before its end date.',
+          sched.resumesAt,
+          sched.timezone,
+        );
+      }
+      return blocked(
+        'OUTSIDE_SCHEDULE',
+        when ? `Outside this campaign's calling hours. Next: ${when}.` : "No calling hours left before this campaign's end date.",
+        sched.resumesAt,
+        sched.timezone,
+      );
     }
 
     const since = startOfToday();
@@ -204,14 +245,17 @@ export class DialerService {
     }
 
     const freeAgents = await this.presence.availableAgentCount(campaign.tenantId.toString(), campaign._id.toString());
-    if (freeAgents === 0) {
+    // 24 Nov: a campaign may keep calling with nobody free. A qualified customer
+    // then gets a person's callback (Emma asks when suits) instead of a transfer.
+    const callAndBook = campaign.whenNoAgent === 'CALL_AND_BOOK';
+    if (freeAgents === 0 && !callAndBook) {
       return blocked(
         'NO_AGENTS_AVAILABLE',
         'No agent is AVAILABLE — pacing holds dialing so hot leads always have someone to take the transfer.',
       );
     }
 
-    const pacingCap = Math.max(freeAgents * campaign.dialsPerAvailableAgent, 1);
+    const pacingCap = callAndBook ? Infinity : Math.max(freeAgents * campaign.dialsPerAvailableAgent, 1);
     const capacity = Math.min(
       campaign.maxConcurrentCalls - active,
       pacingCap - active,
@@ -225,7 +269,9 @@ export class DialerService {
       );
     }
 
-    return { blocked: null, detail: 'Dialing.', resumesAt: null, capacity };
+    const detail =
+      callAndBook && freeAgents === 0 ? 'Dialing with no agent available: qualified customers are booked a callback.' : 'Dialing.';
+    return { blocked: null, detail, resumesAt: null, capacity };
   }
 
   /**
@@ -255,6 +301,7 @@ export class DialerService {
       campaignName: campaign.name,
       status: campaign.status,
       metrics,
+      whenNoAgent: campaign.whenNoAgent ?? 'PAUSE',
     };
 
     if (verdict.blocked) {
@@ -264,7 +311,7 @@ export class DialerService {
         reason: verdict.blocked,
         detail: verdict.detail,
         resumesAt: verdict.resumesAt?.toISOString() ?? null,
-        resumesAtTimezone: null,
+        resumesAtTimezone: verdict.timezone ?? null,
       };
     }
 
@@ -316,7 +363,8 @@ export class DialerService {
       ...base,
       dialing: true,
       reason: null,
-      detail: `Dialing — capacity for ${verdict.capacity} more call(s).`,
+      detail:
+        verdict.detail === 'Dialing.' ? `Dialing — capacity for ${verdict.capacity} more call(s).` : verdict.detail,
       resumesAt: null,
       resumesAtTimezone: null,
     };
@@ -330,6 +378,12 @@ export class DialerService {
 
   private async dialCampaign(campaign: CampaignDocument): Promise<void> {
     const verdict = await this.assessCapacity(campaign);
+    if (verdict.blocked === 'CAMPAIGN_ENDED') {
+      // Its end date passed: pause it, so the list shows it stopped and Start is a choice.
+      const res = await this.campaignModel.updateOne({ _id: campaign._id, status: 'ACTIVE' }, { status: 'PAUSED' }).exec();
+      if (res.modifiedCount) this.logger.log(`campaign ${campaign.name} reached its end date: paused`);
+      return;
+    }
     if (verdict.blocked) return;
     const gap = gapOf(campaign);
     const spaced = gap.max > 0;

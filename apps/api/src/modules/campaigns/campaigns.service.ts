@@ -3,6 +3,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { DEFAULT_SCORING_CONFIG } from '@cocally/shared';
 import { Model, Types } from 'mongoose';
 import { z } from 'zod';
+import { DateTime } from 'luxon';
 import { Campaign, CampaignDocument, DEFAULT_PREDICTIVE_DIALING } from '../../schemas/campaign.schema';
 import { Client, ClientDocument } from '../../schemas/tenant.schema';
 import { FlowVersion, FlowVersionDocument } from '../../schemas/flow.schema';
@@ -45,7 +46,17 @@ const CAMPAIGN_PATCH_SCHEMA = z
     routingStrategy: z.string(),
     transferAcceptWindowSeconds: z.number().int().min(5).max(120),
     transferMaxWaitSeconds: z.number().int().min(10).max(300),
-    schedule: z.array(z.object({ weekday: z.number().int().min(1).max(7), start: z.string().regex(HHMM), end: z.string().regex(HHMM) })),
+    schedule: z
+      .array(
+        z
+          .object({ weekday: z.number().int().min(1).max(7), start: z.string().regex(HHMM), end: z.string().regex(HHMM) })
+          .refine((w) => w.end > w.start, 'each window must end after it starts (same day)'),
+      )
+      .max(50),
+    scheduleTimezone: z.string().refine((tz) => DateTime.local().setZone(tz).isValid, 'unknown timezone'),
+    startsAt: z.string().datetime({ offset: true }).nullable(),
+    endsAt: z.string().datetime({ offset: true }).nullable(),
+    whenNoAgent: z.enum(['PAUSE', 'CALL_AND_BOOK']),
     sttKeywords: z.array(z.string()),
     summaryTemplate: z.string().max(2000),
     abSplits: z.array(z.object({ flowVersionId: objectId, percent: z.number().min(0).max(100) })),
@@ -205,6 +216,16 @@ export class CampaignsService {
     }
     patch = parsed.data as Record<string, unknown>;
 
+    // Start and end (24 Nov): stored as dates; the end must come after the start.
+    for (const key of ['startsAt', 'endsAt'] as const) {
+      if (typeof patch[key] === 'string') patch[key] = new Date(patch[key] as string);
+    }
+    const startsAt = patch.startsAt !== undefined ? (patch.startsAt as Date | null) : (campaign.startsAt ?? null);
+    const endsAt = patch.endsAt !== undefined ? (patch.endsAt as Date | null) : (campaign.endsAt ?? null);
+    if (startsAt && endsAt && endsAt.getTime() <= startsAt.getTime()) {
+      throw new BadRequestException('The end must be after the start');
+    }
+
     // A caller ID added to the campaign must be this tenant's and usable. 23 Nov:
     // two numbers Telvoq rejects as caller ID were marked QUARANTINED, and must
     // not be ticked back on by mistake. Ones already in the pool may stay (the
@@ -268,6 +289,10 @@ export class CampaignsService {
       'transferAcceptWindowSeconds',
       'transferMaxWaitSeconds',
       'schedule',
+      'scheduleTimezone',
+      'startsAt',
+      'endsAt',
+      'whenNoAgent',
       'sttKeywords',
       'summaryTemplate',
       'abSplits',
@@ -320,6 +345,10 @@ export class CampaignsService {
       if (version?.state !== 'PUBLISHED') {
         throw new BadRequestException('The assigned flow version is not published');
       }
+    }
+
+    if (status === 'ACTIVE' && campaign.endsAt && campaign.endsAt.getTime() <= Date.now()) {
+      throw new BadRequestException('This campaign has ended: change or clear its end date first');
     }
 
     const before = campaign.status;

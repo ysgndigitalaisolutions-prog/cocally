@@ -11,6 +11,7 @@ import CampaignInsights from '@/components/CampaignInsights';
 import CampaignCallerIds from '@/components/CampaignCallerIds';
 import CampaignTeamAssignment from '@/components/CampaignTeamAssignment';
 import LeadImport from '@/components/LeadImport';
+import CampaignSchedule, { ScheduleFields } from '@/components/CampaignSchedule';
 
 interface TeamMember {
   id: string;
@@ -27,7 +28,7 @@ const DOT: Record<string, string> = {
   OFFLINE: 'var(--bad)',
 };
 
-interface Campaign {
+interface Campaign extends ScheduleFields {
   _id: string;
   name: string;
   status: string;
@@ -63,6 +64,7 @@ interface Lead {
   firstName?: string;
   state_: string;
   stateReason?: string;
+  timezone?: string;
   timeline?: { kind: string; detail?: string }[];
 }
 
@@ -173,6 +175,10 @@ export default function CampaignDetailPage() {
   if (!campaign) return <p style={{ color: 'var(--text-dim)' }}>Loading…</p>;
 
   const availableCount = team.filter((m) => m.presence === 'AVAILABLE').length;
+  // The leads' most common timezone, to show the calling hours as customers hear them.
+  const tzCounts = new Map<string, number>();
+  for (const l of leads) if (l.timezone) tzCounts.set(l.timezone, (tzCounts.get(l.timezone) ?? 0) + 1);
+  const customerTimezone = [...tzCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
 
   return (
     <div className="space-y-6">
@@ -273,6 +279,12 @@ export default function CampaignDetailPage() {
       <CampaignInsights campaignId={String(params.id)} />
 
       <CampaignTeamAssignment campaignId={String(params.id)} onChanged={load} />
+
+      <CampaignSchedule
+        campaign={campaign}
+        customerTimezone={customerTimezone}
+        onSave={(patch) => save(patch)}
+      />
 
       <CampaignCallerIds
         campaignId={String(params.id)}

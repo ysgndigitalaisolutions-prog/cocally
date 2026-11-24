@@ -919,6 +919,7 @@ export class EngineController {
       // closer worklist will surface, and put the call back in conversation
       // so the floor card stops showing a pending transfer.
       await this.callModel.updateOne({ _id: call._id, state: 'TRANSFER_PENDING' }, { state: 'IN_CONVERSATION' }).exec();
+      const offers = result === 'NO_AGENT' ? await this.transfers.offersForLatestTransfer(id).catch(() => 1) : 1;
       await this.scheduling
         .scheduleCallback({
           tenantId,
@@ -928,9 +929,11 @@ export class EngineController {
           handler: 'HUMAN',
           notes: [
             `Qualified by the AI (score ${call.finalScore}).`,
-            result === 'NO_AGENT'
-              ? `Transfer not picked up within ${campaign.transferMaxWaitSeconds ?? 40} s.`
-              : 'Transfer could not be connected.',
+            result !== 'NO_AGENT'
+              ? 'Transfer could not be connected.'
+              : offers === 0
+                ? 'No agent was available to take the transfer.'
+                : `Transfer not picked up within ${campaign.transferMaxWaitSeconds ?? 40} s.`,
             answers ? Object.entries(answers).map(([k, v]) => `${ANSWER_LABEL[k] ?? k}: ${v}`).join(' · ') : '',
           ]
             .filter(Boolean)

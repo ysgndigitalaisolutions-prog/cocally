@@ -156,9 +156,33 @@ export class Campaign {
   @Prop({ default: 40 })
   transferMaxWaitSeconds: number;
 
-  /** Campaign-level calling schedule (intersected with pack legal windows). */
+  /**
+   * Campaign-level weekly calling hours (ISO weekday 1-7, "HH:mm"), read in
+   * `scheduleTimezone`. Enforced by the dialer since 24 Nov, inside the pack's
+   * legal hours. Empty = any time the campaign is on.
+   */
   @Prop({ type: [Object], default: [] })
   schedule: Array<{ weekday: number; start: string; end: string }>;
+
+  /** Timezone the weekly hours, start and end are set in (the call centre's: IST). */
+  @Prop({ default: 'Asia/Kolkata' })
+  scheduleTimezone: string;
+
+  /** An ACTIVE campaign does not dial before this (24 Nov). */
+  @Prop({ type: Date, default: null })
+  startsAt?: Date | null;
+
+  /** At this moment the dialer stops and pauses the campaign (24 Nov). */
+  @Prop({ type: Date, default: null })
+  endsAt?: Date | null;
+
+  /**
+   * When no agent is AVAILABLE (24 Nov): PAUSE holds dialing until one is (the
+   * old behaviour); CALL_AND_BOOK keeps the AI calling, transfers go to an
+   * agent when one is free, and otherwise a person's callback is booked.
+   */
+  @Prop({ type: String, enum: ['PAUSE', 'CALL_AND_BOOK'], default: 'PAUSE' })
+  whenNoAgent: 'PAUSE' | 'CALL_AND_BOOK';
 
   /** STT keyword boosting per PAL-07. */
   @Prop({ type: [String], default: [] })
