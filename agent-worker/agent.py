@@ -1594,7 +1594,18 @@ class Qualifier(Agent):
             if produced or self._closing or attempt == 2:
                 break
             logger.warning("empty LLM reply (call=%s) — asking again", self._call_id)
-        if self._ends_call(self.reply_text) and not self._closing:
+
+    async def transcription_node(self, text, model_settings):  # noqa: ANN001, ANN201 — framework signature
+        """The words of a reply that is really being spoken. The hang-up after a
+        goodbye starts here and not in `llm_node`, which also runs for drafts
+        (preemptive generation) that may be thrown away. 3 Dec, own-number test:
+        the first word was heard as "No.", the draft answer was the goodbye, the
+        opening was played instead, and the discarded draft cut the call."""
+        said = ""
+        async for delta in text:
+            said += str(delta)
+            yield delta
+        if not self._closing and self._ends_call(said):
             self.spawn(self._end_after_reply())
 
     def _ends_call(self, text: str) -> bool:
@@ -2428,7 +2439,6 @@ class Qualifier(Agent):
             if self._call_id:
                 async def _record() -> None:
                     await _post_transcript(self._call_id, "customer", said)
-                    await _post_transcript(self._call_id, "ai", self.out_of_area_line)
                     await _post_event(self._call_id, "out_of_area", None, m.group(0))
 
                 self.spawn(_record())
@@ -4408,7 +4418,12 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     qualifier.spawn(_prefetch_hold_music())
 
     async def _post_and_react(speaker: str, text: str) -> None:
+        # While closing, our own last line still belongs on the transcript (it
+        # was dropped until 3 Dec). The customer's words are posted by the rail
+        # that is closing the call, and nothing more is acted on.
         if qualifier.closing:
+            if speaker == "ai":
+                await _post_transcript(call_id, speaker, text)
             return
         body = await _post_transcript(call_id, speaker, text)
         await qualifier.handle_engine_response(body)

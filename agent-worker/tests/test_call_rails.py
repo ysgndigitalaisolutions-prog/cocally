@@ -792,3 +792,47 @@ def test_asking_for_a_person_after_it_does_not_go_silent():
         assert await _turn(q, "Can I just talk to a real person?")
         assert q.closing  # the callback-soon goodbye, not a second hold
     asyncio.run(go())
+
+
+def test_a_thrown_away_goodbye_draft_never_ends_the_call():
+    """3 Dec, own-number test, through the real AgentSession: the first word was
+    heard as "No.", the draft reply to it was the goodbye, the opening was the
+    real reply, and the draft hung up the call."""
+    from livekit.agents import AgentSession, llm
+    from livekit.agents.voice.audio_recognition import _PreemptiveGenerationInfo
+
+    drafted = []
+
+    async def fake_llm(self, chat_ctx, tools, model_settings):
+        drafted.append(1)
+        yield LINES["E1"]
+
+    class NoLLM(llm.LLM):
+        def chat(self, **_):
+            raise AssertionError("the fake node answers")
+
+    async def go():
+        ctx = Ctx()
+        q = agent.Qualifier(instructions="x", call_id=None, job_ctx=ctx)
+        q.script_lines = dict(LINES)
+        orig_llm, orig_drop = agent.Agent.default.llm_node, agent._drop_customer_leg
+        agent.Agent.default.llm_node = fake_llm
+        agent._drop_customer_leg = lambda *a, **k: asyncio.sleep(0)
+        session = AgentSession(llm=NoLLM())
+        try:
+            await session.start(agent=q)
+            q.session_ref = session
+            fields = {"new_transcript": "No.", "transcript_confidence": 0.9, "started_speaking_at": None}
+            q._activity.on_preemptive_generation(_PreemptiveGenerationInfo(**fields))
+            await asyncio.sleep(0.3)
+            assert drafted, "the draft was never generated"
+            assert not q.closing and not ctx.ended, "a draft nobody heard ended the call"
+
+            await asyncio.wait_for(session.generate_reply(user_input="No."), 5)  # really said
+            await asyncio.sleep(1.8)
+            assert q.closing and ctx.ended == ["closing line said"], ctx.ended
+        finally:
+            agent.Agent.default.llm_node, agent._drop_customer_leg = orig_llm, orig_drop
+            await session.aclose()
+
+    asyncio.run(go())

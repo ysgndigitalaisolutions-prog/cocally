@@ -46,3 +46,9 @@
 - The dialer now enforces it (before, `campaign.schedule` was stored but ignored). New block reasons: `NOT_STARTED` ("Scheduled: starts Mon 30 Nov, 6:00 am IST"), `OUTSIDE_SCHEDULE` (with the next opening), `CAMPAIGN_ENDED` (the dialer pauses the campaign). The pack's legal hours still apply per lead. Activate is refused for a campaign whose end has passed. Rules in `apps/api/src/modules/telephony/campaign-schedule.ts`, 10 tests.
 - `whenNoAgent` (campaign page, "When no agent is available"): `PAUSE` (default, the old behaviour: no dialling with nobody Available) or `CALL_AND_BOOK` (keep calling, limited only by max calls at once; a transfer with nobody Available returns NO_AGENT at once, Emma asks when suits, a person's callback lands on the Callbacks page). Callback notes now say "No agent was available" vs "not picked up within 40 s".
 - Not built: an alert when a person's callback is booked (needs the alerts channel: Resend or Telegram).
+
+## 3 Dec: a goodbye nobody heard hung up the call
+- Own-number test call `6b10e45894a3c9b6471d0c5f`: first word heard as "No.", opening played, call cut about 1 s after it. The framework drafts replies before a turn is confirmed (preemptive generation); the draft for "No." was the E1 goodbye. It was thrown away (the opening is the reply to their first words), but `llm_node` had already started `_end_after_reply`. One customer call on 19 Nov (04:39 UTC) has the same signature.
+- Fix: the hang-up starts in `transcription_node`, which runs only for replies that are really spoken. Test through the real AgentSession (fails on the old code).
+- The final goodbye is now kept on the transcript (it was dropped once the call was closing).
+- Deployed together with billing endpoints (`c516262`), callbacks (`dedefa4`) and campaign schedule / no-agent rule (`db5dd20`).
