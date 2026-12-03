@@ -811,7 +811,11 @@ _AI_QUESTION = re.compile(
     # 10 Nov: "You're AI. You're not a real person." got "Good..." and a cut-off line.
     r"|\byou'?re (an? |just |only |obviously |clearly )*(a\.? ?i\.?|bot|robot|chat ?bot|machine|computer|recording)\b"
     r"|\byou('?re| are) not (a |an )?(real|human|person|real person)\b"
-    r"|\b(this|that|it)('s| is) (an? |just |only )*(a\.? ?i\.?|robot|bot|chat ?bot|machine|computer|recording|automated)\b",
+    r"|\b(this|that|it)('s| is) (an? |just |only )*(a\.? ?i\.?|robot|bot|chat ?bot|machine|computer|recording|automated)\b"
+    # 3 Dec: "This sounds like AI." got the bill question, and they hung up.
+    r"|\bsounds? (\w+ ){0,3}like (an? |some |some kind of |one of those )*(a\.? ?i\.?|bot|robot|chat ?bot|machine|computer|recording)\b"
+    r"|\bsounds? (\w+ ){0,2}(automated|robotic|computeri[sz]ed|pre-?recorded)\b"
+    r"|\bi'?m (talking|speaking) (to|with) (an? |some )*(a\.? ?i\.?|bot|robot|chat ?bot|machine|computer|recording)\b",
     re.I,
 )
 _NOT_AN_AI = re.compile(
@@ -1447,6 +1451,8 @@ class Qualifier(Agent):
         self._someone_else_asked = False
         self._new_person = False
         self.greeting_started_at: float | None = None
+        # The opening has played to its end: whatever they say now is an answer.
+        self.greeting_done = False
         self.last_speech_end: float | None = None
         self.dead_air: "_DeadAirWatch | None" = None
 
@@ -2223,6 +2229,7 @@ class Qualifier(Agent):
         if self.awaiting_connect:
             # The first words from the handset. They never heard our greeting.
             self.awaiting_connect = False
+            self.greeting_done = True  # said just below: what they say next is an answer
             if self._gate_timeout is not None:
                 self._gate_timeout.cancel()
             if self.opening_line and self.session_ref is not None and not self._closing:
@@ -2233,7 +2240,11 @@ class Qualifier(Agent):
         if self.opening_line and (
             not self.greeting_started
             or (
-                self.greeting_started_at is not None
+                # 3 Dec: "Alright. What do you want?" after the opening got silence.
+                # The VAD missed it, so `last_speech_end` was still their "Hello?"
+                # from before. Once the opening has played, words are never that.
+                not self.greeting_done
+                and self.greeting_started_at is not None
                 and self.last_speech_end is not None
                 and self.last_speech_end <= self.greeting_started_at
             )
@@ -4629,6 +4640,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         except Exception as e:  # noqa: BLE001 — fall back to the prompted disclosure
             spoken = handle is not None and handle.done() and not handle.interrupted
             logger.warning("scripted disclosure failed (%s); %s", e, "already played" if spoken else "relying on the prompt")
+        qualifier.greeting_done = True
         if spoken and call_id:
             qualifier.spawn(_post_compliance(call_id, "RECORDING_DISCLOSURE", disclosure))
 

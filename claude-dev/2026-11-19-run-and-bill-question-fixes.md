@@ -52,3 +52,9 @@
 - Fix: the hang-up starts in `transcription_node`, which runs only for replies that are really spoken. Test through the real AgentSession (fails on the old code).
 - The final goodbye is now kept on the transcript (it was dropped once the call was closing).
 - Deployed together with billing endpoints (`c516262`), callbacks (`dedefa4`) and campaign schedule / no-agent rule (`db5dd20`).
+
+## 3 Dec: 15 test calls from the new caller ID, two faults fixed
+- +61 3 7079 6095 (from Telvoq 1 Dec, prefix 45 as before) works as caller ID: 4 people, 6 voicemails, 1 hang-up at pick-up, 1 no answer, 1 dead number (404), 2 congestion (500). Saved in YSGN as ACTIVE, not in any campaign's pool. Inbound for it is not set up (parked by Nithin).
+- Victoria `dialGapSeconds` is now 5-10 s.
+- Call `6b10ed008c12d8721b2de84e`: "Alright. What do you want?" after the opening got silence. The VAD missed it, so it was taken for the "Hello?" before the opening. Once the opening has played (`greeting_done`), words are always an answer.
+- Call `6b10ece08c12d8721b2de786`: "This sounds like AI." was not recognised as asking. "sounds like AI / automated / robotic" and "I'm talking to a robot" now get the truthful AI answer.

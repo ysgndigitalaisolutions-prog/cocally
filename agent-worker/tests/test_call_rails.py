@@ -140,6 +140,26 @@ def test_ai_said_as_a_statement_is_answered_too():
         assert not agent._AI_QUESTION.search(said), said
 
 
+def test_sounds_like_ai_is_answered_truthfully():
+    for said in ["This sounds like AI.", "It sounds like AI", "You sound like AI", "Sounds a bit like a robot", "That sounds like a recording", "You sound very robotic", "This sounds automated", "I think I'm talking to a machine"]:
+        assert agent._AI_QUESTION.search(said), said
+    for said in ["That sounds like a good deal.", "Sounds good.", "It sounds like AGL", "You sound like a nice person", "It sounds like my air conditioner bill", "I'm speaking to my wife"]:
+        assert not agent._AI_QUESTION.search(said), said
+    q, _, handled = _run("This sounds like AI.")
+    assert handled and "AI assistant" in q.session_ref.said[0], q.session_ref.said
+
+
+def test_a_reply_the_vad_missed_after_the_opening_is_not_dropped():
+    async def go():
+        q, _ = _make()
+        q.greeting_started_at, q.last_speech_end = 100.0, 99.6  # their "Hello?" came before
+        assert await _turn(q, "Hello?")  # still playing: the opening is the reply
+        q.greeting_done = True
+        assert not await _turn(q, "Alright. What do you want?")  # reaches the model
+
+    asyncio.run(go())
+
+
 def test_ask_your_supervisor_is_a_request_for_a_person():
     for said in ["Ask your supervisor.", "Get your manager", "Can you get your boss"]:
         assert agent._HUMAN_REQUEST.search(said), said
